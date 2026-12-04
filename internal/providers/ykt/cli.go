@@ -1,8 +1,10 @@
 package ykt
 
 import (
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"dapi-go/internal/config"
 )
@@ -24,7 +26,11 @@ func LoginAndSave(cfg config.YKTConfig) (*TokenCache, error) {
 	for attempt := 0; attempt < 2; attempt++ {
 		token, err := client.Login()
 		if err != nil {
-			continue
+			if attempt == 0 && errors.Is(err, errTemporaryLogin) {
+				time.Sleep(2 * time.Second)
+				continue
+			}
+			return nil, ErrLoginFailed
 		}
 
 		session := NewSessionManager(cfg.TokenFile, int64(cfg.RefreshMargin.Seconds()))

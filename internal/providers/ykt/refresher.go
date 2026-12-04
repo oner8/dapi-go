@@ -123,6 +123,11 @@ func (r *refresher) refreshIfNeeded() {
 
 	log.Printf("[INFO] refreshing token (missing or expiring soon)\n")
 	p.loginMu.Lock()
+	if p.loginPaused || time.Now().Before(p.loginAfter) {
+		p.loginMu.Unlock()
+		r.endAttempt(true)
+		return
+	}
 	// A request-path fallback may have refreshed the token while this
 	// goroutine was waiting for the login slot.
 	latest, hasLatest := p.session.Snapshot()
@@ -133,7 +138,7 @@ func (r *refresher) refreshIfNeeded() {
 		return
 	}
 
-	_, err := p.loginAndStoreOnce()
+	_, err := p.loginWithRetry()
 	p.loginMu.Unlock()
 	if err != nil {
 		log.Printf("[ERROR] token refresh failed\n")

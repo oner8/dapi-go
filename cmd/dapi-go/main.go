@@ -13,11 +13,13 @@ import (
 	"dapi-go/internal/config"
 	"dapi-go/internal/gateway"
 	"dapi-go/internal/provider"
+	"dapi-go/internal/providers/metadata"
 	"dapi-go/internal/providers/ykt"
 )
 
 var (
 	envFile = flag.String("env", "", "Path to .env file")
+	version = "0.2.0"
 )
 
 func main() {
@@ -28,6 +30,10 @@ func main() {
 	if len(args) < 1 {
 		printUsage()
 		os.Exit(1)
+	}
+	if args[0] == "version" {
+		fmt.Printf("dapi-go %s\n", version)
+		return
 	}
 
 	// Load config
@@ -80,6 +86,14 @@ func handleServe(cfg *config.Config) {
 	reg.Register(yktProvider)
 
 	log.Printf("[INFO] config loaded providers=ykt\n")
+	if cfg.MetadataAPIKey != "" {
+		metadataProvider, err := metadata.NewProvider(cfg.MetadataAPIKey, cfg.TMDBAPIKey)
+		if err != nil {
+			log.Fatalf("[ERROR] failed to create metadata provider: %v\n", err)
+		}
+		reg.Register(metadataProvider)
+		log.Printf("[INFO] metadata provider enabled\n")
+	}
 
 	// Create gateway server
 	srv := gateway.NewServer()
@@ -179,17 +193,21 @@ Commands:
   serve    Start the API gateway server
   login    Force login and save token (ykt only)
   decode   Decode and print JWT from token file (ykt only)
+  version  Print the build version
 
 Examples:
   dapi-go serve
   dapi-go -env .env serve
   dapi-go login
   dapi-go decode
+  dapi-go version
 
 Configuration:
   Environment variables (highest priority):
     API_PROXY_LISTEN       Listen address (default :8080)
     API_PROXY_KEY          Optional gateway-level API Key (min 16 chars)
+    METADATA_API_KEY       Optional Bearer key enabling /metadata/* (min 16 chars)
+    TMDB_API_KEY           TMDB v3 API key for /metadata/tmdb/* (optional)
     YKT_ACCOUNT          Account for ykt login
     YKT_PASSWORD         Password for ykt login
     YKT_API_KEY          Bearer token for /ykt/* (required)

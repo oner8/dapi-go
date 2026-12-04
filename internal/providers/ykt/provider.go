@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"sync"
+	"time"
 
 	"dapi-go/internal/config"
 )
@@ -22,6 +23,8 @@ type Provider struct {
 	stopOnce    sync.Once
 	mu          sync.Mutex
 	loginMu     sync.Mutex
+	loginAfter  time.Time
+	loginPaused bool
 	relogins    int64 // statistics
 	served      int64 // statistics
 }
@@ -184,20 +187,37 @@ func (p *Provider) ensureToken(force bool) (string, error) {
 			return token, nil
 		}
 	}
+	if p.loginPaused || time.Now().Before(p.loginAfter) {
+		return "", ErrLoginFailed
+	}
 
 	if p.cfg.Account == "" || p.cfg.Password == "" {
 		return "", ErrMissingCredential
 	}
 
-	token, err := p.loginAndStoreOnce()
+	token, err := p.loginWithRetry()
 	if err != nil {
-		log.Printf("[WARN] login failed, retrying\n")
-		token, err = p.loginAndStoreOnce()
-		if err != nil {
-			return "", ErrLoginFailed
-		}
+		return "", ErrLoginFailed
 	}
 	return token, nil
+}
+
+// loginWithRetry is called under loginMu by both request and refresh paths.
+func (p *Provider) loginWithRetry() (string, error) {
+	token, err := p.loginAndStoreOnce()
+	if errors.Is(err, errTemporaryLogin) {
+		time.Sleep(2 * time.Second)
+		token, err = p.loginAndStoreOnce()
+	}
+	if err != nil {
+		p.loginAfter = time.Now().Add(time.Minute)
+		var rateLimited rateLimitError
+		if errors.As(err, &rateLimited) && rateLimited.wait > time.Minute {
+			p.loginAfter = time.Now().Add(rateLimited.wait)
+		}
+		p.loginPaused = errors.Is(err, errLoginRejected)
+	}
+	return token, err
 }
 
 // loginAndStoreOnce performs one login attempt and updates the cache.

@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/ioutil"
 	"log"
@@ -14,6 +15,23 @@ import (
 	"strconv"
 	"time"
 )
+
+var errTemporaryLogin = errors.New("temporary login failure")
+var errLoginRejected = errors.New("login rejected by upstream")
+
+type rateLimitError struct{ wait time.Duration }
+
+func (e rateLimitError) Error() string { return "login rate limited" }
+
+func retryAfter(value string) time.Duration {
+	if seconds, err := strconv.Atoi(value); err == nil && seconds > 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	if deadline, err := http.ParseTime(value); err == nil && time.Until(deadline) > 0 {
+		return time.Until(deadline)
+	}
+	return time.Minute
+}
 
 // LoginClient handles ykt login flow.
 type LoginClient struct {
@@ -46,10 +64,10 @@ func NewLoginClient(baseURL, account, password string, timeout time.Duration) *L
 }
 
 // Login performs the full two-step login and returns the token.
-// Returns the token string and error (retries once on failure).
+// Returns the token string and error.
 func (lc *LoginClient) Login() (string, error) {
 	// Step 1: Get captcha
-	captcha, err := lc.getCaptcha()
+	captcha, timestamp, err := lc.getCaptcha()
 	if err != nil {
 		log.Printf("[ERROR] captcha step failed: %v\n", err)
 		return "", err
@@ -57,7 +75,7 @@ func (lc *LoginClient) Login() (string, error) {
 	log.Printf("[DEBUG] fetched captcha\n")
 
 	// Step 2: First login request (operatorCheckLogin)
-	operatorMsg, areaID, err := lc.operatorCheckLogin(captcha)
+	operatorMsg, areaID, err := lc.operatorCheckLogin(captcha, timestamp)
 	if err != nil {
 		log.Printf("[ERROR] first login step failed\n")
 		return "", err
@@ -76,36 +94,42 @@ func (lc *LoginClient) Login() (string, error) {
 }
 
 // getCaptcha fetches the verification code.
-func (lc *LoginClient) getCaptcha() (string, error) {
+func (lc *LoginClient) getCaptcha() (string, string, error) {
 	endpoint := fmt.Sprintf("%s/api/login/findVerificationCode", lc.baseURL)
 	req, err := http.NewRequest(http.MethodGet, endpoint+"?accountId="+url.QueryEscape(lc.account), nil)
 	if err != nil {
-		return "", fmt.Errorf("build captcha request")
+		return "", "", fmt.Errorf("build captcha request")
 	}
 	req.Header.Set("Accept", "application/json, text/plain, */*")
 	setBrowserHeaders(req, "/login")
 	resp, err := lc.httpClient.Do(req)
 	if err != nil {
 		if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-			return "", fmt.Errorf("captcha request timed out")
+			return "", "", fmt.Errorf("%w: captcha request timed out", errTemporaryLogin)
 		}
-		return "", fmt.Errorf("captcha request failed (network or TLS error)")
+		return "", "", fmt.Errorf("%w: captcha request failed", errTemporaryLogin)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("captcha endpoint returned %d", resp.StatusCode)
+		if resp.StatusCode == http.StatusTooManyRequests {
+			return "", "", rateLimitError{retryAfter(resp.Header.Get("Retry-After"))}
+		}
+		if resp.StatusCode >= 500 {
+			return "", "", fmt.Errorf("%w: captcha endpoint returned %d", errTemporaryLogin, resp.StatusCode)
+		}
+		return "", "", fmt.Errorf("captcha endpoint returned %d", resp.StatusCode)
 	}
 
 	var result map[string]interface{}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return "", fmt.Errorf("captcha response is not valid JSON")
+		return "", "", fmt.Errorf("captcha response is not valid JSON")
 	}
 
 	// Parse captcha - could be in data field as string or object
 	data, ok := result["data"]
 	if !ok {
-		return "", fmt.Errorf("no data field in captcha response")
+		return "", "", fmt.Errorf("no data field in captcha response")
 	}
 
 	var captcha string
@@ -123,19 +147,23 @@ func (lc *LoginClient) getCaptcha() (string, error) {
 	}
 
 	if captcha == "" {
-		return "", fmt.Errorf("could not extract captcha from response")
+		return "", "", fmt.Errorf("could not extract captcha from response")
 	}
-
-	return captcha, nil
+	timestamp, ok := result["message"].(string)
+	if !ok || len(timestamp) != 13 || result["success"] != true {
+		return "", "", fmt.Errorf("captcha response lacks valid timestamp")
+	}
+	if _, err := strconv.ParseInt(timestamp, 10, 64); err != nil {
+		return "", "", fmt.Errorf("captcha response lacks valid timestamp")
+	}
+	return captcha, timestamp, nil
 }
 
 // operatorCheckLogin performs the first login step.
-func (lc *LoginClient) operatorCheckLogin(captcha string) (operatorMsg, areaID string, err error) {
+func (lc *LoginClient) operatorCheckLogin(captcha, timestamp string) (operatorMsg, areaID string, err error) {
 	endpoint := fmt.Sprintf("%s/api/login/operatorCheckLogin", lc.baseURL)
 
 	// Prepare request body
-	now := time.Now().UnixMilli()
-	timestamp := strconv.FormatInt(now, 10)
 	encryptData := lc.computeEncryptData(timestamp, captcha)
 
 	encryptedPwd, err := EncryptPassword(lc.password)
@@ -169,6 +197,12 @@ func (lc *LoginClient) operatorCheckLogin(captcha string) (operatorMsg, areaID s
 		return "", "", fmt.Errorf("first login request failed")
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return "", "", rateLimitError{retryAfter(resp.Header.Get("Retry-After"))}
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", "", fmt.Errorf("first login endpoint returned %d", resp.StatusCode)
+	}
 
 	bodyBytes, _ := ioutil.ReadAll(resp.Body)
 
@@ -181,7 +215,7 @@ func (lc *LoginClient) operatorCheckLogin(captcha string) (operatorMsg, areaID s
 	if success, ok := result["success"].(bool); !ok || !success {
 		msg, _ := result["message"].(string)
 		_ = msg
-		return "", "", fmt.Errorf("first login rejected by upstream")
+		return "", "", errLoginRejected
 	}
 
 	// Extract data

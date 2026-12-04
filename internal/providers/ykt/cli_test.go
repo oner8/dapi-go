@@ -2,6 +2,7 @@ package ykt
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -11,6 +12,70 @@ import (
 
 	"dapi-go/internal/config"
 )
+
+func TestLoginUsesCaptchaTimestamp(t *testing.T) {
+	const timestamp = "1796300001593"
+	var posts atomic.Int32
+	upstream := newLoginTestServer(t, makeOperatorToken(t, time.Now().Add(time.Hour).Unix()), func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/api/login/operatorCheckLogin" {
+			return false
+		}
+		posts.Add(1)
+		var body map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if body["timestamp"] != timestamp {
+			t.Errorf("timestamp = %v, want %s", body["timestamp"], timestamp)
+		}
+		client := NewLoginClient("", "test_account", "", time.Second)
+		if body["encryptData"] != client.computeEncryptData(timestamp, "123456") {
+			t.Error("encryptData does not use the captcha timestamp")
+		}
+		return false
+	})
+	defer upstream.Close()
+	_, err := LoginAndSave(config.YKTConfig{BaseURL: upstream.URL, Account: "test_account", Password: "test_password", TokenFile: filepath.Join(t.TempDir(), "token.json"), Timeout: 2 * time.Second})
+	if err != nil || posts.Load() != 1 {
+		t.Fatalf("login error = %v, posts = %d", err, posts.Load())
+	}
+}
+
+func TestRejectedLoginDoesNotRetry(t *testing.T) {
+	var posts atomic.Int32
+	upstream := newLoginTestServer(t, "", func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/api/login/operatorCheckLogin" {
+			return false
+		}
+		posts.Add(1)
+		_, _ = io.WriteString(w, `{"success":false,"message":"illegal ip"}`)
+		return true
+	})
+	defer upstream.Close()
+	_, err := LoginAndSave(config.YKTConfig{BaseURL: upstream.URL, Account: "test_account", Password: "test_password", TokenFile: filepath.Join(t.TempDir(), "token.json"), Timeout: 2 * time.Second})
+	if err == nil || posts.Load() != 1 {
+		t.Fatalf("login error = %v, posts = %d", err, posts.Load())
+	}
+}
+
+func TestMissingCaptchaTimestampStopsBeforeLogin(t *testing.T) {
+	var posts atomic.Int32
+	upstream := newLoginTestServer(t, "", func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/api/login/findVerificationCode" {
+			_, _ = io.WriteString(w, `{"success":true,"data":"123456"}`)
+			return true
+		}
+		if r.URL.Path == "/api/login/operatorCheckLogin" {
+			posts.Add(1)
+		}
+		return false
+	})
+	defer upstream.Close()
+	_, err := LoginAndSave(config.YKTConfig{BaseURL: upstream.URL, Account: "test_account", Password: "test_password", TokenFile: filepath.Join(t.TempDir(), "token.json"), Timeout: 2 * time.Second})
+	if err == nil || posts.Load() != 0 {
+		t.Fatalf("login error = %v, posts = %d", err, posts.Load())
+	}
+}
 
 func TestLoginAndSavePersistsToken(t *testing.T) {
 	token := makeOperatorToken(t, time.Now().Add(time.Hour).Unix())
@@ -95,7 +160,7 @@ func newLoginTestServer(
 
 		switch r.URL.Path {
 		case "/api/login/findVerificationCode":
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": "123456"})
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": "123456", "message": "1796300001593", "success": true})
 		case "/api/login/operatorCheckLogin":
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
 				"success": true,

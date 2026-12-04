@@ -10,6 +10,7 @@ import (
 
 	"dapi-go/internal/config"
 	"dapi-go/internal/provider"
+	"dapi-go/internal/providers/metadata"
 	"dapi-go/internal/providers/ykt"
 	"net/http/httptest"
 	"strings"
@@ -95,5 +96,36 @@ func TestYKTRoutesAndAuth(t *testing.T) {
 	}
 	if len(body) != 1 || body["status"] != "ok" {
 		t.Fatalf("public health leaked details: %#v", body)
+	}
+}
+
+func TestMetadataRoutesRequireBothKeys(t *testing.T) {
+	p, err := metadata.NewProvider("metadata-test-key", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := provider.NewRegistry()
+	reg.Register(p)
+	srv := NewServer()
+	srv.RegisterHandlers(reg, reg.Handlers(), "gateway-key-12345")
+	for _, tc := range []struct {
+		gateway, bearer string
+		want            int
+	}{
+		{"", "metadata-test-key", 401},
+		{"gateway-key-12345", "", 401},
+		{"gateway-key-12345", "ykt-provider-key", 401},
+		{"gateway-key-12345", "metadata-test-key", 400},
+	} {
+		for _, path := range []string{"/metadata/douban/invalid", "/metadata/tmdb/movie/invalid", "/metadata/ratings/imdb/invalid", "/metadata/ratings/rt?path=invalid"} {
+			r := httptest.NewRequest(http.MethodGet, path, nil)
+			r.Header.Set("X-Api-Key", tc.gateway)
+			r.Header.Set("Authorization", "Bearer "+tc.bearer)
+			w := httptest.NewRecorder()
+			srv.mux.ServeHTTP(w, r)
+			if w.Code != tc.want {
+				t.Fatalf("path=%s got %d want %d", path, w.Code, tc.want)
+			}
+		}
 	}
 }

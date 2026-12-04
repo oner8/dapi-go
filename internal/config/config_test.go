@@ -38,6 +38,7 @@ func TestLoadConfigRejectsInvalidValues(t *testing.T) {
 		{name: "non-numeric timeout", key: "YKT_TIMEOUT", value: "abc"},
 		{name: "negative refresh margin", key: "YKT_REFRESH_MARGIN", value: "-1"},
 		{name: "short gateway key", key: "API_PROXY_KEY", value: "short"},
+		{name: "short metadata key", key: "METADATA_API_KEY", value: "short"},
 		{name: "invalid listen address", key: "API_PROXY_LISTEN", value: "8080"},
 		{name: "invalid base URL", key: "YKT_BASE_URL", value: "not-a-url"},
 		{name: "base URL with query", key: "YKT_BASE_URL", value: "https://example.com?tenant=1"},
@@ -62,6 +63,8 @@ func setValidEnv(t *testing.T) {
 
 	t.Setenv("API_PROXY_LISTEN", ":8080")
 	t.Setenv("API_PROXY_KEY", "")
+	t.Setenv("METADATA_API_KEY", "")
+	t.Setenv("TMDB_API_KEY", "")
 	t.Setenv("YKT_ACCOUNT", "")
 	t.Setenv("YKT_PASSWORD", "")
 	t.Setenv("YKT_API_KEY", "test_key")
@@ -78,5 +81,18 @@ func TestLoadConfigAllowsMissingUpstreamURL(t *testing.T) {
 	cfg, err := LoadConfig()
 	if err != nil || cfg.YKT.BaseURL != "" {
 		t.Fatalf("config=%#v error=%v", cfg, err)
+	}
+}
+
+func TestTMDBKeyRequiresGatewayAuthentication(t *testing.T) {
+	setValidEnv(t)
+	t.Setenv("TMDB_API_KEY", "test-upstream-key")
+	if _, err := LoadConfig(); err == nil {
+		t.Fatal("TMDB enabled without metadata authentication")
+	}
+	t.Setenv("METADATA_API_KEY", "metadata-test-key")
+	cfg, err := LoadConfig()
+	if err != nil || cfg.TMDBAPIKey != "test-upstream-key" {
+		t.Fatal("TMDB key not loaded")
 	}
 }

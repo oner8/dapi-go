@@ -14,8 +14,10 @@ import (
 // Config holds all configuration for dapi-go.
 type Config struct {
 	// Gateway level
-	Listen string // e.g., ":8080"
-	APIKey string // optional, for X-Api-Key validation
+	Listen         string // e.g., ":8080"
+	APIKey         string // optional, for X-Api-Key validation
+	MetadataAPIKey string // optional, enables /metadata/* with its own Bearer key
+	TMDBAPIKey     string // upstream TMDB v3 API key
 
 	// ykt provider
 	YKT YKTConfig
@@ -49,8 +51,10 @@ func LoadConfig() (*Config, error) {
 	}
 
 	cfg := &Config{
-		Listen: strings.TrimSpace(getEnv("API_PROXY_LISTEN", ":8080")),
-		APIKey: getEnv("API_PROXY_KEY", ""),
+		Listen:         strings.TrimSpace(getEnv("API_PROXY_LISTEN", ":8080")),
+		APIKey:         getEnv("API_PROXY_KEY", ""),
+		MetadataAPIKey: getEnv("METADATA_API_KEY", ""),
+		TMDBAPIKey:     strings.TrimSpace(getEnv("TMDB_API_KEY", "")),
 		YKT: YKTConfig{
 			Account:         getEnv("YKT_ACCOUNT", ""),
 			Password:        getEnv("YKT_PASSWORD", ""),
@@ -97,6 +101,12 @@ func (c *Config) validate() error {
 
 	if c.APIKey != "" && len(c.APIKey) < 16 {
 		return fmt.Errorf("API_PROXY_KEY must be at least 16 characters when set")
+	}
+	if c.MetadataAPIKey != "" && len(c.MetadataAPIKey) < 16 {
+		return fmt.Errorf("METADATA_API_KEY must be at least 16 characters when set")
+	}
+	if c.TMDBAPIKey != "" && c.MetadataAPIKey == "" {
+		return fmt.Errorf("METADATA_API_KEY is required when TMDB_API_KEY is set")
 	}
 
 	if c.YKT.BaseURL != "" {

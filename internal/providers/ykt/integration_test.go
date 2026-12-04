@@ -23,7 +23,7 @@ func TestProviderIntegration(t *testing.T) {
 			// Return mock captcha
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(map[string]interface{}{
-				"data": "123456",
+				"data": "123456", "message": "1796300001593", "success": true,
 			})
 			return
 		}

@@ -47,7 +47,7 @@ func TestProxyRetryReplaysRequestBody(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/login/findVerificationCode":
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": "123456"})
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": "123456", "message": "1796300001593", "success": true})
 		case "/api/login/operatorCheckLogin":
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
 				"success": true,
